@@ -1,0 +1,256 @@
+# Certified metric contracts for AI agents and BI
+#
+# One contract per metric. Keep this file in version control.
+# Fill in every field before a metric is marked status: certified.
+# An AI agent (Claude, ChatGPT, or any MCP client) may answer a
+# leadership metric ONLY from a contract with status: certified.
+#
+# Field guide
+#   metric            machine name the agent and views use
+#   label             the name leadership uses in meetings
+#   status            draft | certified | deprecated
+#   owner             the role accountable for the definition
+#   definition        one or two sentences the owner would sign
+#   formula           how the number is computed from certified views
+#   certified_view    the only view the agent may query for this metric
+#   grain             what one row of the certified view represents
+#   source_of_truth   the system that wins when systems disagree
+#   reconcile_with    systems used to check the number, never to replace it
+#   date_basis        the date field that puts a row in a period
+#   timezone          the timezone periods are cut in
+#   currency_rule     reporting currency and the rate used
+#   includes          what is deliberately counted
+#   excludes          what is deliberately removed
+#   allowed_dimensions  the only ways the metric may be sliced
+#   row_level_access  how access is limited per user
+#   refresh           how often the underlying data loads
+#   version           bump on every definition change
+#   last_reviewed     date the owner last signed off
+#   last_reconciled   date the figure last matched the trusted report
+#   agent_rules       how an AI agent must behave for this metric
+
+catalog:
+  name: agent-ready-metrics
+  version: 1
+  reporting_currency: USD        # change to GBP, EUR, INR, etc.
+  reporting_timezone: UTC        # change to your finance calendar timezone
+  fiscal_year_start_month: 1     # 1 = January, 4 = April, etc.
+  default_agent_rules:
+    answer_only_from: certified metrics in this catalog
+    on_undefined_metric: refuse_and_ask
+    on_ambiguous_metric: ask_which_definition
+    cite: metric name, version, source_of_truth, and data freshness
+    log: question, metric used, compiled query, user, timestamp
+
+metrics:
+  - metric: net_revenue
+    label: Net Revenue
+    status: certified
+    owner: Financial Controller
+    definition: >
+      Recognized revenue from posted invoices, less credit notes and refunds,
+      in reporting currency. Excludes tax, shipping recharged to customers,
+      and sales between entities in the same group.
+    formula: SUM(net_amount_reporting)
+    certified_view: certified.v_net_revenue
+    grain: one row per invoice line per posting period
+    source_of_truth: ERP / accounting general ledger (for example NetSuite, QuickBooks, Xero, Tally)
+    reconcile_with:
+      - Billing system (for example Stripe), for cash and invoice timing
+      - CRM (for example Salesforce, HubSpot), for closed-won contract value
+    date_basis: posting_date (accounting period), not payment date or CRM close date
+    timezone: catalog reporting_timezone
+    currency_rule: >
+      Convert transaction currency to reporting currency at the month-end rate
+      published by finance for the posting month. Never use today's rate for a
+      closed month.
+    includes:
+      - Posted customer invoices
+      - Posted credit notes and refunds (as negative amounts)
+    excludes:
+      - Sales tax, VAT, GST
+      - Intercompany invoices
+      - Draft, voided, or cancelled invoices
+      - Test accounts
+      - Shipping recharged to customers, unless finance books it as revenue
+    allowed_dimensions: [posting_month, entity, region, product_line, customer_segment, currency_original]
+    row_level_access: Users see only the entities and regions assigned to them.
+    refresh: daily, after the overnight ledger load
+    version: 1
+    last_reviewed: YYYY-MM-DD
+    last_reconciled: YYYY-MM-DD
+    agent_rules:
+      default_period: last closed month
+      never: compute revenue from CRM close value or Stripe gross charges
+      on_open_period: say the period is not closed and label the figure provisional
+
+  - metric: gross_margin
+    label: Gross Margin
+    status: certified
+    owner: Financial Controller
+    definition: >
+      Net revenue minus cost of goods sold, divided by net revenue, for the
+      same posting period. Cost of goods sold uses the same exclusions as
+      net revenue.
+    formula: (net_revenue - cogs) / NULLIF(net_revenue, 0)
+    certified_view: certified.v_gross_margin
+    grain: one row per posting period (optionally per product_line)
+    source_of_truth: ERP / accounting general ledger
+    reconcile_with:
+      - Monthly management P&L signed off by finance
+    date_basis: posting_date
+    timezone: catalog reporting_timezone
+    currency_rule: same as net_revenue
+    includes:
+      - Direct product or service delivery costs booked to cost of sales
+    excludes:
+      - Operating expenses below gross profit (sales, marketing, G&A)
+      - Intercompany cost entries
+      - Same exclusions as net_revenue on the revenue side
+    allowed_dimensions: [posting_month, entity, product_line]
+    row_level_access: Users see only the entities assigned to them.
+    refresh: daily, after the overnight ledger load
+    version: 1
+    last_reviewed: YYYY-MM-DD
+    last_reconciled: YYYY-MM-DD
+    agent_rules:
+      report_as: percentage with one decimal, and show net_revenue and cogs alongside
+      never: mix gross margin percent across periods with different currency rules
+
+  - metric: active_customers
+    label: Active Customers
+    status: certified
+    owner: Head of Revenue Operations
+    definition: >
+      Distinct customers with at least one posted, non-fully-refunded invoice
+      in the trailing 90 days ending on the as-of date. One customer counts
+      once even if it buys through several entities or channels.
+    formula: COUNT(DISTINCT canonical_customer_id)
+    certified_view: certified.v_active_customers
+    grain: one row per canonical customer per invoice
+    source_of_truth: ERP / accounting customer master, deduplicated to canonical_customer_id
+    reconcile_with:
+      - CRM accounts, to find duplicates and missing links
+      - Billing customers, to find customers paying outside the ERP
+    date_basis: posting_date, trailing 90 days ending on the as-of date
+    timezone: catalog reporting_timezone
+    currency_rule: not applicable (a count)
+    includes:
+      - Customers with posted invoices in the window
+    excludes:
+      - Customers whose invoices in the window were fully refunded or credited
+      - Test, internal, and intercompany accounts
+      - Duplicate customer records merged into a canonical_customer_id
+    allowed_dimensions: [as_of_date, entity, region, customer_segment, acquisition_channel]
+    row_level_access: Users see counts for their assigned entities and regions only.
+    refresh: daily
+    version: 1
+    last_reviewed: YYYY-MM-DD
+    last_reconciled: YYYY-MM-DD
+    agent_rules:
+      never: count CRM contacts, logins, or billing customer IDs as active customers
+      always_state: the activity window (trailing 90 days) and the as-of date
+
+  - metric: mrr
+    label: Monthly Recurring Revenue (MRR)
+    status: certified
+    owner: Head of Finance
+    definition: >
+      The monthly value of active recurring subscriptions at the end of the
+      month, normalized to one month, net of recurring discounts, in reporting
+      currency. Excludes one-off fees, usage overages, and tax.
+    formula: SUM(monthly_amount_reporting) for subscriptions active at month end
+    certified_view: certified.v_mrr_monthly
+    grain: one row per subscription per month-end snapshot
+    source_of_truth: Billing system subscription records (for example Stripe Billing, Chargebee)
+    reconcile_with:
+      - ERP recognized subscription revenue, which differs by timing and recognition
+    date_basis: month-end snapshot of subscription state
+    timezone: catalog reporting_timezone
+    currency_rule: convert at the month-end rate set by finance for that month
+    includes:
+      - Active paid subscriptions
+      - Annual and quarterly plans divided by 12 and 3
+    excludes:
+      - Trials, paused, and cancelled subscriptions
+      - One-off setup fees, usage overages, taxes
+      - Test accounts
+    allowed_dimensions: [month, plan, region, customer_segment]
+    row_level_access: Users see only the regions assigned to them.
+    refresh: daily snapshot, month-end value locked after close
+    version: 1
+    last_reviewed: YYYY-MM-DD
+    last_reconciled: YYYY-MM-DD
+    agent_rules:
+      never: report ARR as MRR, or MRR as recognized revenue
+      arr_note: ARR = MRR x 12 at the same month end, if your company reports ARR
+
+  - metric: customer_churn_rate
+    label: Customer Churn Rate
+    status: certified
+    owner: Head of Customer Success
+    definition: >
+      Customers who cancelled or did not renew during the month, divided by
+      customers active at the start of the month. Logo churn, not revenue churn.
+    formula: churned_customers / NULLIF(customers_at_start, 0)
+    certified_view: certified.v_customer_churn_monthly
+    grain: one row per month
+    source_of_truth: Billing system subscription records
+    reconcile_with:
+      - CRM renewal records
+    date_basis: cancellation effective date, by calendar month
+    timezone: catalog reporting_timezone
+    currency_rule: not applicable (a rate)
+    includes:
+      - Voluntary cancellations and non-renewals
+      - Involuntary churn from failed payment, reported separately if asked
+    excludes:
+      - Plan downgrades that stay active (these affect revenue churn, not logo churn)
+      - Trials that never converted
+      - Test accounts
+    allowed_dimensions: [month, plan, region, customer_segment, churn_type]
+    row_level_access: Users see only the regions assigned to them.
+    refresh: daily, month locked after close
+    version: 1
+    last_reviewed: YYYY-MM-DD
+    last_reconciled: YYYY-MM-DD
+    agent_rules:
+      on_ambiguous_metric: if asked for "churn" without saying logo or revenue, ask which one
+      report_as: percentage with one decimal, and show numerator and denominator
+
+  - metric: cash_conversion
+    label: Cash Conversion
+    status: draft
+    owner: Financial Controller
+    definition: >
+      Cash collected from customers during the period, divided by net revenue
+      for the same period. Above 100% means collections ran ahead of recognized
+      revenue, often because of timing or advance payments.
+    formula: cash_collected / NULLIF(net_revenue, 0)
+    certified_view: certified.v_cash_conversion
+    grain: one row per period
+    source_of_truth: Bank receipts matched to customer payments in the ERP
+    reconcile_with:
+      - Payment processor payouts (for example Stripe), net of fees and refunds
+      - Bank statements
+    date_basis: cash receipt date for collections, posting_date for net revenue
+    timezone: catalog reporting_timezone
+    currency_rule: same as net_revenue
+    includes:
+      - Customer receipts, net of refunds paid back
+    excludes:
+      - Loans, investor funding, owner contributions, intercompany transfers
+      - Processor fees are NOT added back: cash collected is what arrived
+      - Tax collected, if finance reports cash conversion on a net-of-tax basis
+    allowed_dimensions: [period_month, entity]
+    row_level_access: Finance roles only, unless the owner widens access.
+    refresh: daily
+    version: 1
+    last_reviewed: YYYY-MM-DD
+    last_reconciled: YYYY-MM-DD
+    agent_rules:
+      status_note: >
+        Ships as draft on purpose. Certify only after the owner confirms
+        whether cash collected is gross or net of processor fees and tax,
+        and the figure matches the cash report for one closed month.
+      on_draft_metric: say the metric is not certified yet and do not quote a figure as final
